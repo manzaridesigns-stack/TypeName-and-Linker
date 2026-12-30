@@ -308,6 +308,36 @@ class TestEngineV3(unittest.TestCase):
         self.assertEqual(font.customParameters["unicodeRanges"], [])
         self.assertEqual(font.customParameters["vendorID"], "Unio Designs")
 
+    def test_github_update_check(self):
+        self.assertEqual(tsl._parse_version("v3.4.0"), (3, 4, 0))
+        self.assertEqual(tsl._parse_version("3.5"), (3, 5, 0))
+
+        def make_resp(obj):
+            r = io.BytesIO(json.dumps(obj).encode("utf-8"))
+            r.__enter__ = lambda s: s
+            r.__exit__ = lambda s, *a: False
+            return r
+
+        newer = {
+            "tag_name": "v3.5.0",
+            "draft": False,
+            "prerelease": False,
+            "html_url": "https://github.com/manzaridesigns-stack/TypeName-and-Linker/releases/tag/v3.5.0",
+            "assets": [{"name": "TypeName-and-Linker-v3.5.0.zip", "browser_download_url": "https://example.com/u.zip"}],
+        }
+        with mock.patch("urllib.request.urlopen", return_value=make_resp(newer)):
+            info = tsl.check_github_update("3.4.0")
+        self.assertIsNotNone(info)
+        self.assertEqual(info["version"], "3.5.0")
+        self.assertEqual(info["zip_url"], "https://example.com/u.zip")
+
+        with mock.patch("urllib.request.urlopen", return_value=make_resp(newer)):
+            self.assertIsNone(tsl.check_github_update("3.5.0"))
+
+        draft = dict(newer, draft=True)
+        with mock.patch("urllib.request.urlopen", return_value=make_resp(draft)):
+            self.assertIsNone(tsl.check_github_update("3.4.0"))
+
     def test_fontdata_namecheck_parses_matches_and_trademark(self):
         api_payload = {
             "data": {

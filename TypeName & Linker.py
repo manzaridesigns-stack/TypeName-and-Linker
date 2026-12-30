@@ -19,13 +19,17 @@ Layout of this file
 import functools
 import html
 import json
+import os
 import re
+import shutil
 import ssl
+import tempfile
 import threading
 import traceback
 import urllib.error
 import urllib.parse
 import urllib.request
+import zipfile
 from collections import OrderedDict, namedtuple
 
 try:
@@ -849,9 +853,119 @@ def _replace_name_entries(inst, entries):
         inst.customParameters.append(GSCustomParameter("Name Table Entry", "%d;%s" % (name_id, text)))
 
 
+PLUGIN_VERSION = "3.4.0"
+GITHUB_REPO = "manzaridesigns-stack/TypeName-and-Linker"
+GITHUB_RELEASES_API = "https://api.github.com/repos/%s/releases/latest" % GITHUB_REPO
+GITHUB_USER_AGENT = "TypeNameAndLinker/%s (Glyphs Plugin)" % PLUGIN_VERSION
+
 FONTDATA_API_URL = "https://namecheck.fontdata.com/api/"
 FONTDATA_WEB_URL = "https://namecheck.fontdata.com/"
-FONTDATA_USER_AGENT = "TypeNameAndLinker/3.3 (Glyphs Plugin)"
+FONTDATA_USER_AGENT = GITHUB_USER_AGENT
+
+
+def _parse_version(tag):
+    text = (tag or "").strip().lstrip("vV")
+    nums = re.findall(r"\d+", text)
+    if not nums:
+        return None
+    parts = [int(n) for n in nums[:3]]
+    while len(parts) < 3:
+        parts.append(0)
+    return tuple(parts)
+
+
+def check_github_update(current_version=PLUGIN_VERSION, timeout=5.0):
+    """Return update metadata dict if a newer GitHub release with a .zip asset exists."""
+    req = urllib.request.Request(
+        GITHUB_RELEASES_API,
+        headers={"User-Agent": GITHUB_USER_AGENT, "Accept": "application/vnd.github+json"},
+    )
+    with urllib.request.urlopen(req, timeout=timeout, context=_ssl_context()) as resp:
+        data = json.loads(resp.read().decode("utf-8"))
+    if data.get("draft") or data.get("prerelease"):
+        return None
+    tag = data.get("tag_name") or ""
+    remote_v = _parse_version(tag)
+    local_v = _parse_version(current_version)
+    if not remote_v or not local_v or remote_v <= local_v:
+        return None
+    zip_url = None
+    for asset in data.get("assets") or []:
+        name = asset.get("name") or ""
+        if name.lower().endswith(".zip") and asset.get("browser_download_url"):
+            zip_url = asset["browser_download_url"]
+            break
+    if not zip_url:
+        return None
+    return {
+        "version": tag.lstrip("vV"),
+        "tag": tag,
+        "zip_url": zip_url,
+        "html_url": data.get("html_url") or ("https://github.com/%s/releases" % GITHUB_REPO),
+    }
+
+
+def _find_extracted_bundle(root_dir):
+    for dirpath, dirnames, _ in os.walk(root_dir):
+        for d in dirnames:
+            if d.endswith(".glyphsPlugin"):
+                return os.path.join(dirpath, d)
+    return None
+
+
+def _find_extracted_script(root_dir):
+    for dirpath, _, filenames in os.walk(root_dir):
+        for f in filenames:
+            if f.endswith(".py") and os.path.basename(dirpath) != "Resources":
+                return os.path.join(dirpath, f)
+    return None
+
+
+def install_github_update(zip_url, target_path, timeout=20.0):
+    """Download a release .zip and atomically replace the installed .glyphsPlugin or .py script."""
+    if not zip_url or not target_path:
+        raise ValueError("Missing zip_url or target_path.")
+    target_path = os.path.abspath(target_path)
+    is_plugin_file = "/Contents/Resources/" in target_path
+    bundle_dir = target_path.split("/Contents/Resources/")[0] if is_plugin_file else (
+        target_path if target_path.endswith(".glyphsPlugin") else None
+    )
+
+    with tempfile.TemporaryDirectory() as tmp:
+        zip_path = os.path.join(tmp, "update.zip")
+        req = urllib.request.Request(zip_url, headers={"User-Agent": GITHUB_USER_AGENT})
+        with urllib.request.urlopen(req, timeout=timeout, context=_ssl_context()) as resp:
+            with open(zip_path, "wb") as out:
+                shutil.copyfileobj(resp, out)
+        extract_dir = os.path.join(tmp, "extracted")
+        with zipfile.ZipFile(zip_path, "r") as zf:
+            zf.extractall(extract_dir)
+
+        if bundle_dir:
+            new_bundle = _find_extracted_bundle(extract_dir)
+            if not new_bundle:
+                raise RuntimeError("No .glyphsPlugin bundle found in release archive.")
+            backup_dir = bundle_dir + ".bak"
+            if os.path.exists(backup_dir):
+                shutil.rmtree(backup_dir)
+            os.rename(bundle_dir, backup_dir)
+            try:
+                shutil.copytree(new_bundle, bundle_dir, symlinks=True)
+                exe = os.path.join(bundle_dir, "Contents", "MacOS", "plugin")
+                if os.path.exists(exe):
+                    os.chmod(exe, 0o755)
+            except Exception:
+                if os.path.exists(bundle_dir):
+                    shutil.rmtree(bundle_dir)
+                os.rename(backup_dir, bundle_dir)
+                raise
+            shutil.rmtree(backup_dir)
+        else:
+            new_script = _find_extracted_script(extract_dir)
+            if not new_script:
+                raise RuntimeError("No standalone .py script found in release archive.")
+            shutil.copy2(new_script, target_path)
+    return True
 
 
 def _ssl_context():
@@ -1263,6 +1377,11 @@ if HAVE_GLYPHS:
         "No matching fonts found on Fontdata.": "Nessun font corrispondente trovato su Fontdata.",
         "Family name updated to '%s'. Click Apply to Font to write parameters.":
             "Nome famiglia aggiornato a «%s». Clicca Applica al font per salvare i parametri.",
+        "Update to v%s": "Aggiorna a v%s",
+        "Downloading update v%s…": "Download aggiornamento v%s…",
+        "Updated to v%s. Restart Glyphs to load it.": "Aggiornato a v%s. Riavvia Glyphs per caricarlo.",
+        "Update failed: %s": "Aggiornamento non riuscito: %s",
+        "Restart Glyphs": "Riavvia Glyphs",
     }
 
     def _language():
@@ -1338,6 +1457,7 @@ if HAVE_GLYPHS:
             self._namecheck_cache = {}
             self._namecheck_errors = {}
             self._namecheck_inflight = set()
+            self._update_info = None
             self._is_closed = False
             self._busy = False
             self.on_close = on_close
@@ -1359,6 +1479,8 @@ if HAVE_GLYPHS:
                                              [dict(title=tr(t)) for t in ("Grid", "Table", "Changes", "Checks", "Name Check")],
                                              callback=self._mode_changed)
             w.mode.set(view)
+            w.update_btn = vanilla.Button((-360, 72, 122, 24), "", callback=self._update_clicked)
+            w.update_btn.show(False)
             w.preset = vanilla.PopUpButton((-230, 72, -PAD, 24), [tr(p.title) for p in PRESETS],
                                            callback=self._preset_changed)
             w.preset.set(PRESETS.index(self.preset))
@@ -1453,6 +1575,7 @@ if HAVE_GLYPHS:
             self.grid.setNeedsDisplay_(True)
             if view == 4:
                 self._maybe_autocheck_name()
+            self._start_update_check()
 
         # --- state -----------------------------------------------------------
 
@@ -1851,6 +1974,59 @@ if HAVE_GLYPHS:
             self._is_closed = True
             if self.on_close:
                 self.on_close(self)
+
+        # --- self-update -----------------------------------------------------
+
+        def _start_update_check(self):
+            def worker():
+                try:
+                    info = check_github_update(PLUGIN_VERSION)
+                except Exception:
+                    info = None
+                if info:
+                    self._dispatch_main(lambda: self._update_available(info))
+
+            threading.Thread(target=worker, daemon=True).start()
+
+        @guarded
+        def _update_available(self, info):
+            if self._is_closed:
+                return
+            self._update_info = info
+            self.w.update_btn.setTitle(tr("Update to v%s") % info["version"])
+            self.w.update_btn.show(True)
+
+        @guarded
+        def _update_clicked(self, sender):
+            info = self._update_info
+            if not info:
+                return
+            ver = info["version"]
+            self.w.update_btn.enable(False)
+            self.w.status.set(tr("Downloading update v%s…") % ver)
+            target = os.path.abspath(__file__)
+
+            def worker():
+                error = None
+                try:
+                    install_github_update(info["zip_url"], target)
+                except Exception as exc:
+                    error = str(exc)
+                self._dispatch_main(lambda: self._update_finished(ver, error))
+
+            threading.Thread(target=worker, daemon=True).start()
+
+        @guarded
+        def _update_finished(self, ver, error):
+            if self._is_closed:
+                return
+            if error:
+                self.w.update_btn.enable(True)
+                self.w.status.set(tr("Update failed: %s") % error)
+                return
+            self.w.update_btn.setTitle(tr("Restart Glyphs"))
+            self.w.update_btn.enable(False)
+            self.w.status.set(tr("Updated to v%s. Restart Glyphs to load it.") % ver)
 
 
 # ==============================================================================
