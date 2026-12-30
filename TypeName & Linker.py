@@ -649,6 +649,25 @@ class Engine(object):
                     result[s] = issue.severity
         return result
 
+    # --- Windows / Word compatibility ----------------------------------------
+
+    def _fix_windows_compatibility(self):
+        """Ensure OS/2 ranges, vendorID, and master names won't trigger Word fallback."""
+        font = self.font
+        cpr = get_param(font, "codePageRanges")
+        if cpr is not None and len(cpr) == 0:
+            _delete_param(font, "codePageRanges")
+        ur = get_param(font, "unicodeRanges")
+        if ur is not None and len(ur) == 0:
+            _delete_param(font, "unicodeRanges")
+        vendor = get_param(font, "vendorID")
+        if isinstance(vendor, str) and len(vendor) > 4:
+            font.customParameters["vendorID"] = vendor[:4].strip() or "UKWN"
+        for m in getattr(font, "masters", []):
+            name = getattr(m, "name", None)
+            if isinstance(name, str) and name != name.strip():
+                m.name = name.strip()
+
     # --- writing back --------------------------------------------------------
 
     def apply(self):
@@ -660,6 +679,7 @@ class Engine(object):
         self.undo = self._capture()
         font.disableUpdateInterface()
         try:
+            self._fix_windows_compatibility()
             _delete_param(font, "Has WWS Names")
             self._set_variable_origin()
             for s in self.styles:
@@ -808,7 +828,7 @@ def _try_set(inst, attr, value, style, problems):
 
 
 MANAGED_NAME_IDS = (1, 2, 3, 4, 6, 16, 17)
-FONT_PARAMS = ("Has WWS Names", "Variable Font Origin")
+FONT_PARAMS = ("Has WWS Names", "Variable Font Origin", "codePageRanges", "unicodeRanges", "vendorID")
 
 
 def _name_id(value):

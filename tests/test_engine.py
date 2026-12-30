@@ -287,6 +287,27 @@ class TestEngineV3(unittest.TestCase):
         self.assertEqual(len(engine.styles), 1)
         self.assertEqual(engine.skipped, 1)
 
+    def test_windows_compatibility_fixes_and_revert(self):
+        font = MockGSFont("WordCompat")
+        font.customParameters["codePageRanges"] = []
+        font.customParameters["unicodeRanges"] = []
+        font.customParameters["vendorID"] = "Unio Designs"
+        font.masters = [MockMaster("Heavy ", "m-heavy")]
+        font.instances.append(MockGSInstance("Regular"))
+
+        engine = tsl.Engine(font, tsl.PRESET_BY_KEY["myfonts"])
+        engine.apply()
+
+        self.assertNotIn("codePageRanges", font.customParameters)
+        self.assertNotIn("unicodeRanges", font.customParameters)
+        self.assertEqual(font.customParameters["vendorID"], "Unio")
+        self.assertEqual(font.masters[0].name, "Heavy")
+
+        engine.restore(engine.undo)
+        self.assertEqual(font.customParameters["codePageRanges"], [])
+        self.assertEqual(font.customParameters["unicodeRanges"], [])
+        self.assertEqual(font.customParameters["vendorID"], "Unio Designs")
+
     def test_fontdata_namecheck_parses_matches_and_trademark(self):
         api_payload = {
             "data": {
