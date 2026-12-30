@@ -853,7 +853,7 @@ def _replace_name_entries(inst, entries):
         inst.customParameters.append(GSCustomParameter("Name Table Entry", "%d;%s" % (name_id, text)))
 
 
-PLUGIN_VERSION = "3.4.0"
+PLUGIN_VERSION = "3.4.1"
 GITHUB_REPO = "manzaridesigns-stack/TypeName-and-Linker"
 GITHUB_RELEASES_API = "https://api.github.com/repos/%s/releases/latest" % GITHUB_REPO
 GITHUB_USER_AGENT = "TypeNameAndLinker/%s (Glyphs Plugin)" % PLUGIN_VERSION
@@ -1479,7 +1479,7 @@ if HAVE_GLYPHS:
                                              [dict(title=tr(t)) for t in ("Grid", "Table", "Changes", "Checks", "Name Check")],
                                              callback=self._mode_changed)
             w.mode.set(view)
-            w.update_btn = vanilla.Button((-360, 72, 122, 24), "", callback=self._update_clicked)
+            w.update_btn = vanilla.Button((PAD + 472, 72, 140, 24), "", callback=self._update_clicked)
             w.update_btn.show(False)
             w.preset = vanilla.PopUpButton((-230, 72, -PAD, 24), [tr(p.title) for p in PRESETS],
                                            callback=self._preset_changed)
